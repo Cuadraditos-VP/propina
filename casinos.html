@@ -1517,7 +1517,8 @@ document.getElementById('ver-todo').addEventListener('click', ev => {
   ev.target.hidden = true;
 });
 // -- moverse de mes en mes: con las flechitas y, después de tocarlas, con
-// las flechas del teclado (izquierda = mes anterior, derecha = siguiente) --
+// las flechas del teclado (izquierda = mes anterior, derecha = siguiente,
+// arriba = mismo mes del año siguiente, abajo = del año anterior) --
 function irAMes(delta) {
   const nuevo = selIdx + delta;
   if (nuevo < 0 || nuevo > historial.length - 1) return false;
@@ -1543,6 +1544,14 @@ document.getElementById('mes-sig').addEventListener('click', () => { irAMes(1); 
 mesNav.addEventListener('keydown', ev => {
   if (ev.key === 'ArrowLeft') { ev.preventDefault(); irAMes(-1); mantenerFocoMes('mes-ant'); }
   else if (ev.key === 'ArrowRight') { ev.preventDefault(); irAMes(1); mantenerFocoMes('mes-sig'); }
+  // arriba / abajo: el mismo mes del año siguiente / anterior
+  else if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    const sube = ev.key === 'ArrowUp';
+    irAMes(sube ? 12 : -12);
+    const actual = document.activeElement && document.activeElement.id;
+    mantenerFocoMes(actual === 'mes-ant' || actual === 'mes-sig' ? actual : (sube ? 'mes-sig' : 'mes-ant'));
+  }
 });
 
 document.getElementById('ventana').addEventListener('change', () => {
