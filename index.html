@@ -190,6 +190,7 @@ td.neg { color: var(--rust); }
 /* días del mes anterior (del 26 a fin de mes): franja verde suave */
 .entry-row.prev { background: var(--teal-bg); border-bottom-color: #C9DDD2; }
 .entry-row.prev .d { color: var(--teal); }
+.entry-row input[readonly] { background: transparent; border-color: transparent; }
 .entry-row input {
   flex: 1; min-width: 0;
   font-family: inherit; font-size: 14px; font-variant-numeric: tabular-nums;
@@ -278,6 +279,7 @@ td.neg { color: var(--rust); }
   <div class="panel">
     <h2 style="margin-bottom: 1rem;">Cargar días</h2>
     <div id="entries"></div>
+    <p class="note" id="nota-fijos" style="margin: 0.8rem 0 0;" hidden>Los días cargados por casino se corrigen en la <a href="casinos.html" style="color: var(--teal);">página completa</a>.</p>
     <div id="cierre-mes" style="display:none; margin-top: 1rem; padding: 1rem; background: var(--gold-bg); border-radius: 8px;"></div>
     <div class="controls" style="margin-top: 1rem; margin-bottom: 0;">
       <button id="add-day">+ agregar día</button>
@@ -399,14 +401,89 @@ function nextMonthFecha(fechaStr) {
   return ny + '-' + String(nm).padStart(2, '0') + '-01';
 }
 
-// -- historial persistente: arranca con lo que trae el Excel, y a partir de
-// ahí crece en este navegador a medida que se cargan y cierran meses --
+// -- datos: los mismos que usa la página completa (casinos.html) --
+// "base" es el historial completo, con lo diario de cada casino. De ahí sale
+// "historial", con el acumulado total de cada día, que es lo que se ve acá.
+// Lo que se carga en esta página queda en "pendientes" hasta que se guarda en
+// la nube, y se aplica encima de lo último que haya, sin pisar el resto.
+const LS_KEY = 'caja_casinos_v1';
+const LS_PENDIENTES = 'caja_simple_pendientes_v1';
+function leerLocal(clave) {
+  try { return JSON.parse(localStorage.getItem(clave)); } catch (e) { return null; }
+}
+function guardarLocal(clave, valor) {
+  try { localStorage.setItem(clave, JSON.stringify(valor)); } catch (e) {}
+}
+function hay(v) { return v !== null && v !== undefined && v !== ''; }
+function mesVacio(fecha) {
+  return { fecha, central: new Array(31).fill(null), tigre: new Array(31).fill(null), finde: new Array(31).fill(null), total: null };
+}
+// sin nada guardado de la página completa: se muestra lo último que tenía esta
+// (o lo que trae el Excel) hasta que lleguen los datos de la nube
+function baseInicial() {
+  const guardada = leerLocal(LS_KEY);
+  if (Array.isArray(guardada) && guardada.length) return guardada;
+  const vieja = leerLocal('caja_historial_v2');
+  return (Array.isArray(vieja) && vieja.length ? vieja : HIST).map(m => {
+    const mes = Object.assign(mesVacio(m.fecha), { acumTotal: m.dias.slice(), total: m.total });
+    if (m.inflacion !== undefined) mes.inflacion = m.inflacion;
+    return mes;
+  });
+}
+let base = baseInicial();
+// { '2026-12-01': { dias: { 4: 123 }, inflacion: 33, total: 456 } }
+let pendientes = leerLocal(LS_PENDIENTES) || {};
 let historial;
-try {
-  const saved = localStorage.getItem('caja_historial_v2');
-  historial = saved ? JSON.parse(saved) : JSON.parse(JSON.stringify(HIST));
-} catch (e) {
-  historial = JSON.parse(JSON.stringify(HIST));
+
+function separado(m, i) { return hay((m.central || [])[i]) && hay((m.tigre || [])[i]); }
+
+// acumulado total de cada día (mismo cálculo que calcularMes en casinos.html).
+// "fijos" son los días que vienen de la página completa y no se editan acá.
+function mesSimple(m) {
+  const { year, month } = monthParts(m.fecha);
+  const n = cycleDays(year, month);
+  const C = m.central || [], T = m.tigre || [], A = m.acumTotal || [];
+  let ultimoSep = -1, ultimo = -1;
+  for (let i = 0; i < n; i++) {
+    if (separado(m, i)) ultimoSep = i;
+    if (separado(m, i) || hay(A[i])) ultimo = i;
+  }
+  const dias = new Array(31).fill(null), fijos = new Array(31).fill(false);
+  let total = 0;
+  for (let i = 0; i <= ultimo; i++) {
+    const soloTotal = !separado(m, i) && hay(A[i]);
+    total = soloTotal ? Number(A[i]) : total + Number(C[i] || 0) + Number(T[i] || 0);
+    let sig = i;
+    while (sig <= ultimo && !separado(m, sig) && !hay(A[sig])) sig++;
+    if (sig <= ultimo && (sig === i || separado(m, sig))) dias[i] = total;
+    fijos[i] = i <= ultimoSep && !soloTotal && dias[i] !== null;
+  }
+  return { fecha: m.fecha, dias, fijos, total: hay(m.total) ? m.total : null, inflacion: m.inflacion };
+}
+
+// si el último mes ya tiene TOTAL, se abre el siguiente
+function abrirMes(lista) {
+  while (hay(lista[lista.length - 1].total)) {
+    lista.push(mesVacio(nextMonthFecha(lista[lista.length - 1].fecha)));
+  }
+}
+// devuelve una copia de la lista con los cambios de esta página aplicados
+function aplicarPendientes(lista, cambios) {
+  const out = JSON.parse(JSON.stringify(lista));
+  abrirMes(out);
+  Object.keys(cambios).sort().forEach(fecha => {
+    const m = out.find(x => x.fecha === fecha), c = cambios[fecha];
+    if (!m) return;
+    Object.keys(c.dias || {}).forEach(i => {
+      if (separado(m, i)) return; // ya está cargado por casino: vale eso
+      if (!m.acumTotal) m.acumTotal = new Array(31).fill(null);
+      m.acumTotal[i] = c.dias[i];
+    });
+    if ('inflacion' in c) m.inflacion = c.inflacion;
+    if ('total' in c) m.total = c.total;
+    abrirMes(out);
+  });
+  return out;
 }
 
 // -- sincronización con Firebase (Firestore) --
@@ -421,7 +498,7 @@ const FIREBASE_CONFIG = {
   appId: "1:160590135521:web:605523a65c4fa92f5b37a0"
 };
 const NUBE_COLECCION = 'proyeccion_recaudacion';
-const NUBE_DOC = 'datos';
+const NUBE_DOC = 'casinos'; // el mismo documento que la página completa
 
 let nubeRef = null;
 function setSyncEstado(texto, color) {
@@ -431,31 +508,66 @@ function setSyncEstado(texto, color) {
   el.style.color = color || 'var(--ink-mute)';
 }
 
+const TXT_OK = 'Sincronizado en todos tus aparatos y con la página completa';
+const TXT_SIN = 'Sin conexión con la nube. Los datos quedan en este aparato.';
+
+// guarda los pendientes sobre la última versión de la nube (transacción)
+let enviando = false;
 function subirANube() {
-  if (!nubeRef) return;
+  if (!nubeRef || enviando || !Object.keys(pendientes).length) return;
+  enviando = true;
   setSyncEstado('Guardando en la nube…');
-  nubeRef.set({
-    historial: JSON.stringify(historial),
-    actualizado: firebase.firestore.FieldValue.serverTimestamp()
+  const lote = JSON.stringify(pendientes);
+  let nueva;
+  nubeRef.firestore.runTransaction(async tx => {
+    const snap = await tx.get(nubeRef);
+    const datos = snap.exists ? JSON.parse(snap.data().historial) : null;
+    if (!Array.isArray(datos) || !datos.length) throw new Error('sin datos en la nube');
+    nueva = aplicarPendientes(datos, JSON.parse(lote));
+    tx.set(nubeRef, {
+      historial: JSON.stringify(nueva),
+      actualizado: firebase.firestore.FieldValue.serverTimestamp()
+    });
   }).then(() => {
-    setSyncEstado('Sincronizado en todos tus aparatos', 'var(--teal)');
+    enviando = false;
+    base = nueva;
+    guardarLocal(LS_KEY, base);
+    const huboMas = JSON.stringify(pendientes) !== lote;
+    if (!huboMas) pendientes = {};
+    guardarLocal(LS_PENDIENTES, pendientes);
+    actualizarVista();
+    setSyncEstado(TXT_OK, 'var(--teal)');
+    if (huboMas) subirANube();
   }).catch(() => {
-    setSyncEstado('No se pudo guardar en la nube. Quedó guardado en este aparato.', 'var(--rust)');
+    enviando = false;
+    setSyncEstado('No se pudo guardar en la nube. Quedó guardado en este aparato y se va a reintentar.', 'var(--rust)');
   });
 }
+window.addEventListener('online', subirANube);
 
-function saveHistorial() {
-  try {
-    localStorage.setItem('caja_historial_v2', JSON.stringify(historial));
-  } catch (e) {}
+// anota un cambio de esta página y lo manda a la nube
+function guardarCambio(fecha, cambio) {
+  const p = pendientes[fecha] || (pendientes[fecha] = {});
+  if (cambio.dias) p.dias = Object.assign(p.dias || {}, cambio.dias);
+  if ('inflacion' in cambio) p.inflacion = cambio.inflacion;
+  if ('total' in cambio) p.total = cambio.total;
+  guardarLocal(LS_PENDIENTES, pendientes);
+  refreshCurrentRefs();
   subirANube();
 }
 
-// ¿el usuario está escribiendo en algún campo? si es así, no le pisamos
-// lo que está tipeando cuando llega una actualización de otro aparato
+// ¿el usuario está escribiendo en algún campo, o dejó algo sin guardar? si es
+// así, no se lo pisamos cuando llega una actualización de otro aparato
 function editandoAhora() {
   const a = document.activeElement;
-  return a && (a.id === 'inflacion' || a.id === 'cierre-input' || (a.dataset && a.dataset.day !== undefined));
+  return (a && a.id === 'inflacion') ||
+    [...document.querySelectorAll('#entries input, #cierre-input')].some(inp => inp === a || inp.value !== inp.defaultValue);
+}
+
+function actualizarVista() {
+  refreshCurrentRefs();
+  if (!editandoAhora()) render();
+  buildHistoria();
 }
 
 function iniciarNube() {
@@ -474,43 +586,27 @@ function iniciarNube() {
   nubeRef.onSnapshot(snap => {
     if (snap.metadata.hasPendingWrites) return; // es nuestro propio guardado
     if (!snap.exists) {
-      // primera vez: subimos lo que hay en este aparato
-      subirANube();
+      setSyncEstado(snap.metadata.fromCache ? TXT_SIN : 'Todavía no hay datos en la nube: abrí la página completa una vez.', 'var(--rust)');
       return;
     }
     let datos;
     try { datos = JSON.parse(snap.data().historial); } catch (e) { return; }
-    if (!Array.isArray(datos)) return;
-    if (JSON.stringify(datos) === JSON.stringify(historial)) {
-      setSyncEstado('Sincronizado en todos tus aparatos', 'var(--teal)');
-      return;
+    if (!Array.isArray(datos) || !datos.length) return;
+    if (JSON.stringify(datos) !== JSON.stringify(base)) {
+      base = datos;
+      guardarLocal(LS_KEY, base);
+      actualizarVista();
     }
-    historial = datos;
-    ensureMesAbierto();
-    try { localStorage.setItem('caja_historial_v2', JSON.stringify(historial)); } catch (e) {}
-    refreshCurrentRefs();
-    if (!editandoAhora()) {
-      render();
-    }
-    buildHistoria();
-    setSyncEstado('Sincronizado en todos tus aparatos', 'var(--teal)');
+    setSyncEstado(TXT_OK, 'var(--teal)');
+    subirANube(); // si había quedado algo sin guardar
   }, () => {
-    setSyncEstado('Sin conexión con la nube. Los datos quedan en este aparato.', 'var(--rust)');
+    setSyncEstado(TXT_SIN, 'var(--rust)');
   });
 }
 
-function ensureMesAbierto() {
-  while (true) {
-    const last = historial[historial.length - 1];
-    if (last.total === null || last.total === undefined) break;
-    const fecha = nextMonthFecha(last.fecha);
-    historial.push({ fecha, dias: new Array(31).fill(null), total: null });
-  }
-}
-ensureMesAbierto();
-
 let currentIdx, currentMonth, yearAgoMonth;
 function refreshCurrentRefs() {
+  historial = aplicarPendientes(base, pendientes).map(mesSimple);
   currentIdx = historial.length - 1;
   currentMonth = historial[currentIdx];
   yearAgoMonth = currentIdx - 12 >= 0 ? historial[currentIdx - 12] : null;
@@ -707,12 +803,13 @@ function fmtMillions(v) {
 }
 
 // renglón de un día; los días del mes anterior (26 en adelante) se marcan con .prev
-function entryRow(year, month, i, val) {
+function entryRow(year, month, i, val, fijo) {
   const row = document.createElement('div');
   row.className = 'entry-row' + (cycleDate(year, month, i).getDate() >= 26 ? ' prev' : '');
   row.innerHTML =
     '<span class="d">' + entryDateLabel(year, month, i) + '</span>' +
-    '<input type="text" inputmode="numeric" data-day="' + i + '" value="' + (val === null || val === undefined ? '' : formatARSInput(val)) + '" placeholder="$ 0">';
+    '<input type="text" inputmode="numeric" data-day="' + i + '" value="' + (val === null || val === undefined ? '' : formatARSInput(val)) + '" placeholder="$ 0"' +
+    (fijo ? ' readonly title="Cargado por casino: se corrige en la página completa"' : '') + '>';
   attachCurrencyFormatting(row.querySelector('input'));
   return row;
 }
@@ -720,14 +817,17 @@ function entryRow(year, month, i, val) {
 function renderEntries() {
   const el = document.getElementById('entries');
   el.innerHTML = '';
+  el.dataset.fecha = currentMonth.fecha;
   const { year, month } = monthParts(currentMonth.fecha);
   const maxDay0 = cycleDays(year, month) - 1; // índice del último día del ciclo
   const lastFilled = lastFilledDay(currentMonth.dias);
   const showUpTo = Math.min(maxDay0, lastFilled + 3);
 
   for (let i = 0; i <= showUpTo; i++) {
-    el.appendChild(entryRow(year, month, i, currentMonth.dias[i]));
+    el.appendChild(entryRow(year, month, i, currentMonth.dias[i], currentMonth.fijos[i]));
   }
+
+  document.getElementById('nota-fijos').hidden = !currentMonth.fijos.some(Boolean);
 
   const addBtn = document.getElementById('add-day');
   const cierrePanel = document.getElementById('cierre-mes');
@@ -758,25 +858,19 @@ document.getElementById('add-day').addEventListener('click', () => {
 });
 
 document.getElementById('save-days').addEventListener('click', () => {
-  const inputs = document.querySelectorAll('#entries input[data-day]');
-  inputs.forEach(inp => {
-    const d = parseInt(inp.dataset.day, 10);
-    currentMonth.dias[d] = parseARSInput(inp.value);
+  // solo lo que se cambió acá, así no se pisa lo que haya llegado de otro lado
+  const cambio = {};
+  document.querySelectorAll('#entries input[data-day]').forEach(inp => {
+    if (inp.readOnly || inp.value === inp.defaultValue) return;
+    (cambio.dias = cambio.dias || {})[inp.dataset.day] = parseARSInput(inp.value);
   });
 
   const cierreInput = document.getElementById('cierre-input');
-  let cerrado = false;
-  if (cierreInput) {
-    const totalRaw = parseARSInput(cierreInput.value);
-    if (totalRaw !== null) {
-      currentMonth.total = totalRaw;
-      cerrado = true;
-    }
-  }
+  const totalRaw = cierreInput ? parseARSInput(cierreInput.value) : null;
+  const cerrado = totalRaw !== null;
+  if (cerrado) cambio.total = totalRaw;
 
-  ensureMesAbierto();
-  saveHistorial();
-  refreshCurrentRefs();
+  if (Object.keys(cambio).length) guardarCambio(document.getElementById('entries').dataset.fecha, cambio);
 
   const note = document.getElementById('save-note');
   note.textContent = cerrado ? 'Mes cerrado y guardado.' : 'Guardado.';
@@ -792,8 +886,7 @@ document.getElementById('ventana').addEventListener('change', () => {
 
 document.getElementById('inflacion').addEventListener('change', () => {
   const v = parsePercent(document.getElementById('inflacion').value);
-  currentMonth.inflacion = v;
-  saveHistorial();
+  guardarCambio(currentMonth.fecha, { inflacion: v });
   render();
 });
 
@@ -863,13 +956,13 @@ function buildHistoria() {
 
 // -- exportar / importar JSON (copia de seguridad / pasar datos a otro aparato) --
 document.getElementById('export-json').addEventListener('click', () => {
-  const blob = new Blob([JSON.stringify(historial, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify(aplicarPendientes(base, pendientes), null, 1)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   const hoy = new Date();
   const fechaArchivo = hoy.getFullYear() + '-' + String(hoy.getMonth() + 1).padStart(2, '0') + '-' + String(hoy.getDate()).padStart(2, '0');
   a.href = url;
-  a.download = 'recaudacion-backup-' + fechaArchivo + '.json';
+  a.download = 'recaudacion-casinos-' + fechaArchivo + '.json';
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -894,26 +987,38 @@ document.getElementById('import-json-file').addEventListener('change', (ev) => {
       ev.target.value = '';
       return;
     }
-    const valido = Array.isArray(datos) && datos.every(m => m && typeof m.fecha === 'string' && Array.isArray(m.dias));
+    const valido = Array.isArray(datos) && datos.length &&
+      datos.every(m => m && typeof m.fecha === 'string' && Array.isArray(m.central) && Array.isArray(m.tigre));
     if (!valido) {
-      note.textContent = 'El archivo no tiene el formato esperado.';
+      note.textContent = 'El archivo no tiene el formato esperado (las copias viejas, solo con totales, ya no se pueden importar).';
       ev.target.value = '';
       return;
     }
-    const ok = confirm('Esto va a reemplazar todos los datos cargados en este navegador por los del archivo. ¿Continuar?');
+    const ok = confirm('Esto va a reemplazar todos los datos, también los de la página completa, por los del archivo. ¿Continuar?');
     if (!ok) {
       ev.target.value = '';
       return;
     }
-    historial = datos;
-    ensureMesAbierto();
-    saveHistorial();
-    refreshCurrentRefs();
-    render();
-    buildHistoria();
-    note.textContent = 'Datos importados.';
     ev.target.value = '';
-    setTimeout(() => { note.textContent = ''; }, 3000);
+    if (!nubeRef) {
+      note.textContent = 'Sin conexión con la nube no se puede importar.';
+      return;
+    }
+    note.textContent = 'Importando…';
+    nubeRef.set({
+      historial: JSON.stringify(datos),
+      actualizado: firebase.firestore.FieldValue.serverTimestamp()
+    }).then(() => {
+      base = datos;
+      pendientes = {};
+      guardarLocal(LS_KEY, base);
+      guardarLocal(LS_PENDIENTES, pendientes);
+      refreshCurrentRefs();
+      render();
+      buildHistoria();
+      note.textContent = 'Datos importados.';
+      setTimeout(() => { note.textContent = ''; }, 3000);
+    }).catch(() => { note.textContent = 'No se pudo importar.'; });
   };
   reader.readAsText(file);
 });

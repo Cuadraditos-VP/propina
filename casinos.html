@@ -597,7 +597,7 @@ table.prom tr.p-comp td:first-child { font-size: 12px; color: var(--ink-mute); f
   <!-- pie: en PC va abajo de la columna izquierda -->
   <div class="col-pie">
   <p class="eyebrow-pie">Caja de empleados · Central y Tigre</p>
-  <p class="foot" style="margin-bottom: 0;"><a href="index.html" style="color: var(--teal);">Ir a la página anterior (solo totales)</a></p>
+  <p class="foot" style="margin-bottom: 0;"><a href="index.html" style="color: var(--teal);">Ir a la página simple (solo totales)</a></p>
   <p class="foot" id="sync-estado" style="margin-top: 0.5rem;">Los datos se guardan solo en este navegador.</p>
 
   <div class="backup">
@@ -712,22 +712,34 @@ function esFinde(m, i) {
 // -- cálculos de un mes: acumulados por casino y TOTAL --
 // Un día cuenta como cargado cuando tiene los dos casinos. Los días vacíos
 // anteriores al último cargado se toman como 0 (casino cerrado).
+// Desde la página simple (index.html) se puede cargar solo el acumulado total
+// de un día: queda en m.acumTotal[i] y vale mientras no estén los dos casinos.
+// (index.html tiene una copia de este cálculo: si cambia uno, cambiar el otro.)
 function calcularMes(m) {
   const n = cycleDays(m.fecha);
-  const C = m.central || [], T = m.tigre || [];
-  let ultimo = -1, ultimoAlgo = -1;
+  const C = m.central || [], T = m.tigre || [], A = m.acumTotal || [];
+  const separado = i => hay(C[i]) && hay(T[i]);
+  let ultimoSep = -1, ultimo = -1, ultimoAlgo = -1;
   for (let i = 0; i < n; i++) {
-    if (hay(C[i]) && hay(T[i])) ultimo = i;
+    if (separado(i)) ultimoSep = i;
+    if (separado(i) || hay(A[i])) ultimo = i;
     if (hay(C[i]) || hay(T[i])) ultimoAlgo = i;
   }
   const dias = new Array(31).fill(null), acumC = new Array(31).fill(null), acumT = new Array(31).fill(null);
-  let sc = 0, st = 0;
-  for (let i = 0; i <= ultimoAlgo; i++) {
+  let sc = 0, st = 0, total = 0;
+  for (let i = 0; i <= Math.max(ultimo, ultimoAlgo); i++) {
     sc += Number(C[i] || 0);
     st += Number(T[i] || 0);
-    if (hay(C[i]) || i <= ultimo) acumC[i] = sc;
-    if (hay(T[i]) || i <= ultimo) acumT[i] = st;
-    if (i <= ultimo) dias[i] = sc + st;
+    if (i <= ultimoAlgo) {
+      if (hay(C[i]) || i <= ultimoSep) acumC[i] = sc;
+      if (hay(T[i]) || i <= ultimoSep) acumT[i] = st;
+    }
+    const soloTotal = !separado(i) && hay(A[i]);
+    total = soloTotal ? Number(A[i]) : total + Number(C[i] || 0) + Number(T[i] || 0);
+    // un hueco antes de un acumulado cargado a mano no es un día en 0: no se sabe
+    let sig = i;
+    while (sig <= ultimo && !separado(sig) && !hay(A[sig])) sig++;
+    if (sig <= ultimo && (sig === i || separado(sig))) dias[i] = total;
   }
   return { n, dias, acumC, acumT, ultimo, ultimoAlgo };
 }
@@ -814,7 +826,8 @@ let selIdx = historial.length - 1;
 function mesSel() { return historial[selIdx]; }
 function buscarMes(fecha) { return historial.find(m => m.fecha === fecha) || null; }
 
-// -- sincronización con Firebase (mismo proyecto que la otra página, otro documento) --
+// -- sincronización con Firebase: este documento es la única fuente de datos,
+// la página simple (index.html) lee y guarda en el mismo --
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyADOsIf2nLapSXrQl_NIZif5g8k5r3bShw",
   authDomain: "contador-a1d3e.firebaseapp.com",
@@ -871,7 +884,13 @@ function iniciarNube() {
   setSyncEstado('Conectando con la nube…');
   nubeRef.onSnapshot(snap => {
     if (snap.metadata.hasPendingWrites) return;
-    if (!snap.exists) { subirANube(); return; }
+    if (!snap.exists) {
+      // sin conexión también llega "no existe": ahí no hay que subir nada,
+      // porque al reconectarse pisaría lo que haya en la nube
+      if (snap.metadata.fromCache) setSyncEstado('Sin conexión con la nube. Los datos quedan en este aparato.', 'var(--rust)');
+      else subirANube();
+      return;
+    }
     let datos;
     try { datos = JSON.parse(snap.data().historial); } catch (e) { return; }
     if (!Array.isArray(datos) || !datos.length) return;
@@ -920,7 +939,8 @@ function renderTabla() {
   const body = document.getElementById('entries');
   body.innerHTML = '';
   // en el celular se muestran los días cargados y los 3 siguientes
-  const ultimoVisible = Math.max(calcularMes(m).ultimoAlgo + 3, 2);
+  const cargado = calcularMes(m);
+  const ultimoVisible = Math.max(cargado.ultimoAlgo + 3, cargado.ultimo + 3, 2);
   const tabla = body.closest('table');
   tabla.classList.remove('ver-todo');
   const btnVerTodo = document.getElementById('ver-todo');
